@@ -9,13 +9,23 @@
 // the larger of its two database distances (never the sum, which would stop
 // being a lower bound).
 //
+// Strengthened driver (solveMulti): one cube is attacked through six
+// decompositions of the same two-phase split — the three choices of which
+// physical axis plays the role of the U/D axis, each on the cube and on its
+// inverse. The split is not symmetric under these changes, so the six
+// searches reach different G1 states and different totals; the driver keeps
+// the shortest solution found anywhere and hands every later search the
+// bound "current best minus one", so later searches only pay for states
+// that could still improve the answer. Unused node slices roll forward to
+// the decompositions that remain.
+//
 // All tables are generated at start-up; nothing is shipped but the sources.
 // The search is budgeted in nodes only — it never reads the clock and uses no
 // randomness — so two runs of the program write byte-identical answers.
 
 import {
-  Cube, MOVES, cornerPermCoord, flipCoord, permRank, permUnrank, setFlip,
-  setSlice, setTwist, sliceCoord, twistCoord,
+  Cube, MOVES, cornerPermCoord, cubeFromFacelets, cubeToFacelets, flipCoord,
+  permRank, permUnrank, setFlip, setSlice, setTwist, sliceCoord, twistCoord,
 } from './cube.ts';
 
 /** The ten moves that keep a cube inside G1: U, U2, U', D, D2, D', R2, L2, F2, B2. */
@@ -229,6 +239,8 @@ function sliceRankOf(ep: number[]): number {
 export interface SolveResult {
   moves: number[] | null;
   nodes: number;
+  /** True when the whole space up to the bound was explored (no abort). */
+  completed: boolean;
 }
 
 interface Phase2Memo {
@@ -249,18 +261,27 @@ let path2: number[] = [];
 let memo = new Map<number, Phase2Memo>();
 
 /**
- * Solves one cube within the given node budget, returning the shortest
- * solution found (at most 22 moves while the budget lasts), or null when the
- * budget ran out before any solution was found.
+ * Solves one cube within the given node budget, accepting only solutions of
+ * at most `initialBound` moves. Returns the shortest solution found, or null
+ * when the budget ran out (or the space was exhausted) before any solution
+ * within the bound was found. `completed` reports that the search finished
+ * the whole space up to its final bound without aborting, which proves the
+ * returned solution optimal for this decomposition — or, with a null result,
+ * proves no solution within the bound exists here.
+ *
+ * The widening safety net (accept 23, 24, ... when nothing at all was found)
+ * only applies to a full-bound search (initialBound >= 22); an
+ * improvement-only search (initialBound < 22) never widens, because the
+ * caller already holds a solution of initialBound + 1.
  */
-export function solveCube(start: Cube, cap: number): SolveResult {
+export function solveCube(start: Cube, cap: number, initialBound = 22): SolveResult {
   initTables();
   startCube = start;
   nodes = 0;
   nodeCap = cap;
   aborted = false;
   best = null;
-  bound = 22;
+  bound = initialBound;
   path1 = [];
   path2 = [];
   memo = new Map();
@@ -273,10 +294,10 @@ export function solveCube(start: Cube, cap: number): SolveResult {
     for (let d1 = h0; d1 <= bound; d1++) {
       targetD1 = d1;
       dfs1(tw, fl, sl, cp0, 0);
-      if (aborted) return { moves: best, nodes };
+      if (aborted) return { moves: best, nodes, completed: false };
     }
-    if (best !== null) return { moves: best, nodes };
-    if (bound >= 26) return { moves: null, nodes };
+    if (best !== null) return { moves: best, nodes, completed: true };
+    if (bound >= 26 || initialBound < 22) return { moves: null, nodes, completed: true };
     bound++; // safety net only: widen the accepted length and search again
   }
 }
@@ -396,4 +417,189 @@ function dfs2(cp: number, ud: number, sp: number, depth: number, target: number,
     if (aborted) return false;
   }
   return false;
+}
+
+// ---------------------------------------------------------------------------
+// Alternative decompositions: frame rotations and inversion.
+//
+// The two-phase split privileges one axis: the slice is the layer between
+// the U and D faces, and phase 2 may only turn U, D and the half turns of
+// the other faces. Nothing about a scrambled cube privileges that axis, so
+// the same search is worth running with a different axis in the U/D role.
+// A frame rotation renames the directions: every facelet keeps its colour
+// identity but is described from a rotated frame, which is a different cube
+// state whose two-phase totals differ. A solution found in the rotated
+// frame maps back by renaming each move's face through the inverse
+// rotation (a proper rotation preserves the turning direction about the
+// outward normal, so the power is unchanged).
+//
+// Inversion is the other free change of decomposition: the phase-1 /
+// phase-2 split of the inverse cube is unrelated to the original's, and a
+// solution of the inverse, read backwards with each move inverted, solves
+// the original.
+// ---------------------------------------------------------------------------
+
+type Vec = [number, number, number];
+
+// The 3D embedding of the facelet net (face order U,R,F,D,L,B, each face's
+// nine facelets row by row as seen from outside): every facelet gets the
+// point it sits on and its outward normal. col/row are the directions of
+// increasing column / row index in that outside view.
+const FACE_FRAME: { center: Vec; normal: Vec; col: Vec; row: Vec }[] = [
+  { center: [0, 1, 0], normal: [0, 1, 0], col: [1, 0, 0], row: [0, 0, 1] }, // U
+  { center: [1, 0, 0], normal: [1, 0, 0], col: [0, 0, -1], row: [0, -1, 0] }, // R
+  { center: [0, 0, 1], normal: [0, 0, 1], col: [1, 0, 0], row: [0, -1, 0] }, // F
+  { center: [0, -1, 0], normal: [0, -1, 0], col: [1, 0, 0], row: [0, 0, -1] }, // D
+  { center: [-1, 0, 0], normal: [-1, 0, 0], col: [0, 0, 1], row: [0, -1, 0] }, // L
+  { center: [0, 0, -1], normal: [0, 0, -1], col: [-1, 0, 0], row: [0, -1, 0] }, // B
+];
+const FACELET_POINT: Vec[] = [];
+const FACELET_NORMAL: Vec[] = [];
+for (let f = 0; f < 6; f++) {
+  const d = FACE_FRAME[f];
+  for (let r = 0; r < 3; r++) {
+    for (let c = 0; c < 3; c++) {
+      FACELET_POINT.push([
+        d.center[0] + d.col[0] * (c - 1) + d.row[0] * (r - 1),
+        d.center[1] + d.col[1] * (c - 1) + d.row[1] * (r - 1),
+        d.center[2] + d.col[2] * (c - 1) + d.row[2] * (r - 1),
+      ]);
+      FACELET_NORMAL.push(d.normal);
+    }
+  }
+}
+const faceletIndex = new Map<string, number>();
+for (let i = 0; i < 54; i++) {
+  faceletIndex.set(FACELET_POINT[i].join(',') + '|' + FACELET_NORMAL[i].join(','), i);
+}
+
+interface FrameRotation {
+  /** Where a direction vector points after the rotation. */
+  vec: (v: Vec) => Vec;
+  /** letter[f] is the face letter that face f's colour carries afterwards. */
+  letter: string;
+  /** faceBack[rotated face] is the original face a move on it acts on. */
+  faceBack: number[];
+}
+
+// The identity, and the two rotations that hand the U/D role to another
+// axis: (x,y,z) -> (x,z,-y) brings the F/B axis into the U/D role (it sends
+// the F normal to the U direction), and (x,y,z) -> (-y,x,z) does the same
+// for the R/L axis. The letter strings list, for faces U,R,F,D,L,B in
+// order, the face each normal lands on; faceBack is the inverse renaming,
+// used on the way back for moves.
+const FRAME_IDENTITY: FrameRotation = {
+  vec: (v) => v,
+  letter: 'URFDLB',
+  faceBack: [0, 1, 2, 3, 4, 5],
+};
+const FRAME_FRONT_AXIS: FrameRotation = {
+  vec: ([x, y, z]) => [x, z, -y],
+  letter: 'BRUFLD',
+  faceBack: [2, 1, 3, 5, 4, 0],
+};
+const FRAME_RIGHT_AXIS: FrameRotation = {
+  vec: ([x, y, z]) => [-y, x, z],
+  letter: 'LUFRDB',
+  faceBack: [1, 3, 2, 4, 0, 5],
+};
+
+/** The cube state that `start` becomes when described in the rotated frame. */
+function rotateFrame(start: Cube, rot: FrameRotation): Cube {
+  const s = cubeToFacelets(start);
+  const out = new Array<string>(54);
+  for (let i = 0; i < 54; i++) {
+    const p = rot.vec(FACELET_POINT[i]);
+    const n = rot.vec(FACELET_NORMAL[i]);
+    const j = faceletIndex.get(p.join(',') + '|' + n.join(','))!;
+    out[j] = rot.letter['URFDLB'.indexOf(s[i])];
+  }
+  const rotated = cubeFromFacelets(out.join(''));
+  if (rotated === null) throw new Error('frame rotation produced no cube');
+  return rotated;
+}
+
+/** A rotated frame's solution, renamed back into the original frame. */
+function movesBack(moves: number[], rot: FrameRotation): number[] {
+  return moves.map((m) => rot.faceBack[(m / 3) | 0] * 3 + (m % 3));
+}
+
+/** The inverse cube state: solving it and inverting the answer solves the original. */
+function inverseCube(c: Cube): Cube {
+  const inv = new Cube();
+  for (let i = 0; i < 8; i++) {
+    inv.cp[c.cp[i]] = i;
+    inv.co[c.cp[i]] = (3 - c.co[i]) % 3;
+  }
+  for (let i = 0; i < 12; i++) {
+    inv.ep[c.ep[i]] = i;
+    inv.eo[c.ep[i]] = c.eo[i]; // edge orientations are their own inverse (mod 2)
+  }
+  return inv;
+}
+
+/** A solution of the inverse cube, turned into a solution of the original. */
+function invertSequence(moves: number[]): number[] {
+  const invPow = [2, 1, 0]; // quarter <-> counter-quarter, half stays half
+  return moves.slice().reverse().map((m) => ((m / 3) | 0) * 3 + invPow[m % 3]);
+}
+
+interface Decomposition {
+  rot: FrameRotation;
+  inverted: boolean;
+}
+
+/** The six decompositions, in the order the driver tries them. */
+const DECOMPOSITIONS: Decomposition[] = [
+  { rot: FRAME_IDENTITY, inverted: false },
+  { rot: FRAME_IDENTITY, inverted: true },
+  { rot: FRAME_FRONT_AXIS, inverted: false },
+  { rot: FRAME_FRONT_AXIS, inverted: true },
+  { rot: FRAME_RIGHT_AXIS, inverted: false },
+  { rot: FRAME_RIGHT_AXIS, inverted: true },
+];
+
+/**
+ * Solves one cube through all six decompositions within a shared node
+ * allowance. The allowance is sliced evenly over the decompositions that
+ * remain, so nodes a decomposition does not use (because it proved its
+ * space) roll forward. Every search after the first is improvement-only:
+ * its bound is the current best length minus one. Returns the shortest
+ * solution found and the total nodes spent.
+ */
+export function solveMulti(start: Cube, allowance: number): SolveResult {
+  initTables();
+  let bestMoves: number[] | null = null;
+  let spent = 0;
+  let completedAll = true;
+  for (let di = 0; di < DECOMPOSITIONS.length; di++) {
+    const left = allowance - spent;
+    if (left <= 0) {
+      completedAll = false;
+      break;
+    }
+    const d = DECOMPOSITIONS[di];
+    let target = rotateFrame(start, d.rot);
+    if (d.inverted) target = inverseCube(target);
+    const boundIn = bestMoves === null ? 22 : bestMoves.length - 1;
+    if (boundIn < 0) break;
+    const slice = Math.ceil(left / (DECOMPOSITIONS.length - di));
+    const r = solveCube(target, slice, boundIn);
+    spent += r.nodes;
+    if (!r.completed) completedAll = false;
+    if (r.moves !== null) {
+      let cand = d.inverted ? invertSequence(r.moves) : r.moves;
+      cand = movesBack(cand, d.rot);
+      if (bestMoves === null || cand.length < bestMoves.length) bestMoves = cand;
+    }
+  }
+  if (bestMoves === null && allowance - spent > 0) {
+    // Insurance only: no decomposition produced a solution inside its
+    // slice (never seen on the practice set). Spend what is left on one
+    // plain full-bound search of the cube as given.
+    const r = solveCube(start, allowance - spent, 22);
+    spent += r.nodes;
+    if (r.moves !== null) bestMoves = r.moves;
+  }
+  return { moves: bestMoves, nodes: spent, completed: completedAll && bestMoves !== null };
 }

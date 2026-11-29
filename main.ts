@@ -7,21 +7,26 @@
 // the stated format — and never stops the run.
 //
 // The wall is budgeted by work, never by the clock: the whole set shares a
-// budget of 300M search nodes, at most 30M per cube, and every cube keeps a
-// 3M-node reserve for each cube after it, so an early cube cannot starve the
-// later ones. Unused budget rolls forward to the cubes that remain.
+// budget of 1.1 billion search nodes, at most 110M per cube, and every cube
+// keeps a 110M-node reserve for each cube after it, so an early cube cannot
+// starve the later ones. Unused budget rolls forward to the cubes that
+// remain. Each cube's allowance is spent by solveMulti across six
+// two-phase decompositions (three choices of U/D axis, on the cube and on
+// its inverse), which is where the extra nodes go: the first version's
+// single decomposition used about a quarter of this budget and left the
+// rest of the minute idle.
 
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { MOVE_NAMES, cubeFromFacelets } from './cube.ts';
-import { initTables, solveCube } from './solver.ts';
+import { initTables, solveMulti } from './solver.ts';
 
 const INPUT_DIR = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const OUTPUT_DIR = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
-const TOTAL_NODES = 300_000_000;
-const PER_CUBE_NODES = 30_000_000;
-const RESERVE_PER_REMAINING = 3_000_000;
+const TOTAL_NODES = 1_100_000_000;
+const PER_CUBE_NODES = 110_000_000;
+const RESERVE_PER_REMAINING = 110_000_000;
 
 function main(): void {
   const ids = readdirSync(INPUT_DIR).sort();
@@ -36,7 +41,7 @@ function main(): void {
       if (cube !== null) {
         const reserve = RESERVE_PER_REMAINING * (ids.length - 1 - i);
         const cap = Math.max(0, Math.min(PER_CUBE_NODES, TOTAL_NODES - usedNodes - reserve));
-        const result = solveCube(cube, cap);
+        const result = solveMulti(cube, cap);
         usedNodes += result.nodes;
         if (result.moves !== null) answer = result.moves.map((m) => MOVE_NAMES[m]).join(' ') + '\n';
       }
