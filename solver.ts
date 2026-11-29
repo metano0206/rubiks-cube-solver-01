@@ -2,12 +2,12 @@
 // search itself, following Herbert Kociemba's two-phase algorithm.
 //
 // Phase 1 brings the cube into the subgroup G1 (all orientations correct and
-// the four UD-slice edges inside the slice) guided by two pattern databases,
-// Flip x Slice and Twist x Slice. Every state of G1 that phase 1 reaches is
-// handed to phase 2, which solves inside G1 with the ten G1 moves, guided by
-// CornerPerm x SlicePerm and UDEdgePerm x SlicePerm databases. A heuristic is
-// the larger of its two database distances (never the sum, which would stop
-// being a lower bound).
+// the four UD-slice edges inside the slice) guided by three pattern
+// databases, Flip x Slice, Twist x Slice and Flip x Twist. Every state of
+// G1 that phase 1 reaches is handed to phase 2, which solves inside G1 with
+// the ten G1 moves, guided by CornerPerm x SlicePerm and UDEdgePerm x
+// SlicePerm databases. A heuristic is the largest of its database distances
+// (never the sum, which would stop being a lower bound).
 //
 // Strengthened driver (solveMulti): one cube is attacked through six
 // decompositions of the same two-phase split — the three choices of which
@@ -48,6 +48,11 @@ export let pruneFlipSlice: Int8Array;
 export let pruneTwistSlice: Int8Array;
 export let pruneCornerSlice: Int8Array;
 export let pruneUdSlice: Int8Array;
+// The third phase-1 database, Flip x Twist, held nibble-packed (two
+// distances per byte): its exact distances never exceed 9, and the packed
+// form halves the footprint so the table stays cache-friendly in the
+// search. ftDist() below is its only reader.
+export let pruneFTPacked: Uint8Array;
 
 let tablesReady = false;
 
@@ -66,6 +71,7 @@ export function initTables(): void {
     const slice = s - twist * SLICES;
     return twistMove[twist * 18 + m] * SLICES + sliceMove[slice * 18 + m];
   }, 18);
+  pruneFlipTwistPack();
   pruneCornerSlice = bfs(40320 * 24, (s, k) => {
     const cp = (s / 24) | 0;
     const sp = s - cp * 24;
@@ -156,6 +162,49 @@ function buildPhase2Tables(): void {
       slicePermMove[v * 10 + k] = permRank(ne.slice(8).map((e) => e - 8));
     }
   }
+}
+
+/**
+ * Builds the Flip x Twist pruning table and packs it two distances to a
+ * byte. The product BFS runs flip-major so no division is needed per step.
+ * Distances are clamped at 15 (the packing width); the exact maximum is 9,
+ * and a clamped value would still be an admissible lower bound.
+ */
+function pruneFlipTwistPack(): void {
+  const TW = 2187;
+  const dist = new Int8Array(2048 * TW).fill(-1);
+  const queue = new Int32Array(2048 * TW);
+  let head = 0;
+  let tail = 0;
+  dist[0] = 0;
+  queue[tail++] = 0;
+  while (head < tail) {
+    const s = queue[head++];
+    const flip = (s / TW) | 0;
+    const twist = s - flip * TW;
+    const d = dist[s] + 1;
+    const fRow = flip * 18;
+    const tRow = twist * 18;
+    for (let m = 0; m < 18; m++) {
+      const t = flipMove[fRow + m] * TW + twistMove[tRow + m];
+      if (dist[t] === -1) {
+        dist[t] = d;
+        queue[tail++] = t;
+      }
+    }
+  }
+  pruneFTPacked = new Uint8Array((dist.length + 1) >> 1);
+  for (let i = 0; i < dist.length; i++) {
+    const v = dist[i] > 15 ? 15 : dist[i];
+    if ((i & 1) === 0) pruneFTPacked[i >> 1] |= v;
+    else pruneFTPacked[i >> 1] |= v << 4;
+  }
+}
+
+/** A Flip x Twist distance from the nibble-packed table. */
+function ftDist(s: number): number {
+  const b = pruneFTPacked[s >> 1];
+  return (s & 1) === 0 ? (b & 15) : (b >> 4);
 }
 
 /** Breadth-first distances from state 0 over the given transition function. */
@@ -289,7 +338,11 @@ export function solveCube(start: Cube, cap: number, initialBound = 22): SolveRes
   const fl = flipCoord(start);
   const sl = sliceCoord(start);
   const cp0 = cornerPermCoord(start);
-  const h0 = Math.max(pruneFlipSlice[fl * SLICES + sl], pruneTwistSlice[tw * SLICES + sl]);
+  const h0 = Math.max(
+    pruneFlipSlice[fl * SLICES + sl],
+    pruneTwistSlice[tw * SLICES + sl],
+    ftDist(fl * 2187 + tw),
+  );
   while (true) {
     for (let d1 = h0; d1 <= bound; d1++) {
       targetD1 = d1;
@@ -324,6 +377,7 @@ function dfs1(tw: number, fl: number, sl: number, cp: number, depth: number): vo
     const nsl = sliceMove[slRow + m];
     if (pruneFlipSlice[nfl * SLICES + nsl] > rem) continue;
     if (pruneTwistSlice[ntw * SLICES + nsl] > rem) continue;
+    if (ftDist(nfl * 2187 + ntw) > rem) continue;
     path1.push(m);
     dfs1(ntw, nfl, nsl, cornerMove18[cpRow + m], depth + 1);
     path1.pop();

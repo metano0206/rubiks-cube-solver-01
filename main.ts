@@ -7,14 +7,14 @@
 // the stated format — and never stops the run.
 //
 // The wall is budgeted by work, never by the clock: the whole set shares a
-// budget of 1.1 billion search nodes, at most 110M per cube, and every cube
-// keeps a 110M-node reserve for each cube after it, so an early cube cannot
+// budget of 850 million search nodes, at most 85M per cube, and every cube
+// keeps an 85M-node reserve for each cube after it, so an early cube cannot
 // starve the later ones. Unused budget rolls forward to the cubes that
 // remain. Each cube's allowance is spent by solveMulti across six
 // two-phase decompositions (three choices of U/D axis, on the cube and on
-// its inverse), which is where the extra nodes go: the first version's
-// single decomposition used about a quarter of this budget and left the
-// rest of the minute idle.
+// its inverse). The budget is lower than the second version's 1.1 billion
+// because the third phase-1 pruning table (Flip x Twist) makes every node
+// dearer and buys more depth per node than the extra nodes did.
 
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -24,9 +24,9 @@ import { initTables, solveMulti } from './solver.ts';
 const INPUT_DIR = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const OUTPUT_DIR = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
-const TOTAL_NODES = 1_100_000_000;
-const PER_CUBE_NODES = 110_000_000;
-const RESERVE_PER_REMAINING = 110_000_000;
+const TOTAL_NODES = 850_000_000;
+const PER_CUBE_NODES = 85_000_000;
+const RESERVE_PER_REMAINING = 85_000_000;
 
 function main(): void {
   const ids = readdirSync(INPUT_DIR).sort();

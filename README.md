@@ -10,17 +10,17 @@ An original implementation of Herbert Kociemba's two-phase algorithm,
 written from scratch for this bounty. Phase 1 brings the cube into the
 subgroup G1 (orientations solved, slice edges in the slice); phase 2 solves
 inside G1 using only U, D and half turns of R, L, F, B. Both phases are
-IDA\* searches guided by pattern databases — Flip×Slice and Twist×Slice for
-phase 1, CornerPerm×SlicePerm and UDEdgePerm×SlicePerm for phase 2 — taking
-the maximum of each pair, never the sum.
+IDA\* searches guided by pattern databases — Flip×Slice, Twist×Slice and
+Flip×Twist for phase 1, CornerPerm×SlicePerm and UDEdgePerm×SlicePerm for
+phase 2 — taking the maximum of the tables, never the sum.
 
 Everything the search needs is generated at startup in about two seconds:
 cubie move tables derived from the geometry of the cube, coordinate move
-tables, and the four pruning tables by breadth-first search. Nothing is
+tables, and the five pruning tables by breadth-first search. Nothing is
 precomputed on disk and nothing is downloaded.
 
 The run is deterministic by construction. The whole set of ten cubes shares
-a budget of 1.1 billion search expansions (at most 110M per cube, with a
+a budget of 850 million search expansions (at most 85M per cube, with a
 reserve kept for the cubes still to come); the search never reads the clock
 and uses no randomness, so two executions write byte-identical answers.
 
